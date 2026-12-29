@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from backend.app.config import settings
@@ -10,10 +11,24 @@ from backend.app.ingestion.graph_extractor import graph_extractor
 logger=logging.getLogger(__name__)
 engine=create_engine(settings.postgres_url,pool_pre_ping=True,connect_args={'connect_timeout':5})
 SessionLocal=sessionmaker(bind=engine,expire_on_commit=False)
+def _neo4j_configured():
+    uri = (settings.NEO4J_URI or '').strip()
+    if not uri or not settings.NEO4J_PASSWORD:
+        return False
+    if os.getenv('VERCEL') and ('localhost' in uri or '127.0.0.1' in uri):
+        return False
+    return True
+
 def init_db():
-    with engine.begin() as conn:
-        conn.execute(text('CREATE EXTENSION IF NOT EXISTS vector'))
-    Base.metadata.create_all(engine)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text('CREATE EXTENSION IF NOT EXISTS vector'))
+        Base.metadata.create_all(engine)
+    except Exception:
+        if os.getenv('VERCEL'):
+            logger.warning('Database initialization deferred until DATABASE_URL is configured')
+            return
+        raise
     # pgvector HNSW supports up to 2000 dims for `vector`, and up to 4000 dims for `halfvec`.
     # Use a best-effort expression index so 3072-dim embeddings stay fast as the corpus grows.
     try:
@@ -63,13 +78,16 @@ async def index_document(doc_id):
         vector_status='ready'
     except Exception:
         logger.warning('Vector indexing unavailable for document %s',doc_id)
-    try:
-        from backend.app.agents.tools import extract_document_date
-        ref_date=extract_document_date(title,content)
-        episode=await asyncio.wait_for(graph_extractor.add_episode(title,content,group_id=tenant or 'global',reference_time=ref_date),timeout=90)
-        graph_status='ready'
-    except Exception:
-        logger.warning('Graph indexing unavailable for document %s',doc_id)
+    if _neo4j_configured():
+        try:
+            from backend.app.agents.tools import extract_document_date
+            ref_date=extract_document_date(title,content)
+            episode=await asyncio.wait_for(graph_extractor.add_episode(title,content,group_id=tenant or 'global',reference_time=ref_date),timeout=90)
+            graph_status='ready'
+        except Exception:
+            logger.warning('Graph indexing unavailable for document %s',doc_id)
+    else:
+        graph_status='disabled'
     with SessionLocal() as db:
         doc=db.get(Document,doc_id)
         if doc:

@@ -38,7 +38,12 @@ class Settings(BaseSettings):
     @property
     def postgres_url(self):
         if self.DATABASE_URL:
-            return self.DATABASE_URL.replace('postgresql://', 'postgresql+psycopg2://', 1)
+            url = self.DATABASE_URL
+            if url.startswith('postgres://'):
+                return url.replace('postgres://', 'postgresql+psycopg2://', 1)
+            if url.startswith('postgresql://'):
+                return url.replace('postgresql://', 'postgresql+psycopg2://', 1)
+            return url
         from sqlalchemy import URL
         return URL.create('postgresql+psycopg2', username=self.POSTGRES_USER,
                           password=self.POSTGRES_PASSWORD, host=self.POSTGRES_HOST,

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import secrets
 from contextlib import asynccontextmanager
 import httpx
@@ -70,8 +71,10 @@ async def health():
             return True
         except Exception: return False
     async def neo4j():
-        from neo4j import AsyncGraphDatabase
+        if os.getenv('VERCEL') and (not settings.NEO4J_PASSWORD or 'localhost' in settings.NEO4J_URI or '127.0.0.1' in settings.NEO4J_URI):
+            return False
         try:
+            from neo4j import AsyncGraphDatabase
             async with AsyncGraphDatabase.driver(settings.NEO4J_URI,auth=(settings.NEO4J_USERNAME,settings.NEO4J_PASSWORD),connection_timeout=3) as driver:
                 await asyncio.wait_for(driver.verify_connectivity(),timeout=4)
             return True
@@ -107,8 +110,13 @@ async def ingest(body:DocumentCreate,tasks:BackgroundTasks,db:Session=Depends(ge
     tenant=(body.metadata or {}).get('tenant_id')
     if tenant is not None and (not isinstance(tenant,str) or len(tenant)>120): raise HTTPException(422,'Không gian không hợp lệ.')
     tenant = tenant.strip() or None if tenant is not None else None
-    doc=await db_sync_manager.ingest_document(db,body.title,body.content,tenant,index=False)
-    tasks.add_task(index_document,doc.id)
+    if os.getenv('VERCEL'):
+        # Serverless runtimes may freeze background tasks after returning HTTP 201;
+        # index vectors inline so newly uploaded documents are immediately searchable.
+        doc=await db_sync_manager.ingest_document(db,body.title,body.content,tenant,index=True)
+    else:
+        doc=await db_sync_manager.ingest_document(db,body.title,body.content,tenant,index=False)
+        tasks.add_task(index_document,doc.id)
     return document_json(doc)
 
 @app.post('/api/documents/{doc_id}/reindex',status_code=202)
@@ -118,7 +126,11 @@ async def reindex_document(doc_id:str,tasks:BackgroundTasks,tenant_id:str|None=N
     if (doc.metadata_json or {}).get('status')=='processing': raise HTTPException(409,'Tài liệu đang được xử lý; vui lòng thử lại sau.')
     doc.metadata_json={**(doc.metadata_json or {}),'status':'processing'}
     db.commit()
-    tasks.add_task(index_document,doc.id)
+    if os.getenv('VERCEL'):
+        await index_document(doc.id)
+        db.refresh(doc)
+    else:
+        tasks.add_task(index_document,doc.id)
     return document_json(doc)
 
 @app.delete('/api/documents/{doc_id}',status_code=204)

@@ -1,0 +1,9 @@
+fastapi==0.138.0
+pydantic-settings
+python-dotenv==1.2.2
+sqlalchemy==2.0.51
+psycopg2-binary
+pgvector==0.4.2
+openai==2.43.0
+httpx==0.28.1
+PyYAML>=6,<7
