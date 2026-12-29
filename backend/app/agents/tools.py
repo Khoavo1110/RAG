@@ -55,8 +55,18 @@ def lexical_search(query,tenant_id=None,limit=12):
     return sorted(ranked,key=lambda c:c['score'],reverse=True)[:limit]
 
 def vector_search_tool(db,query,tenant_id=None,limit=12):
+    from sqlalchemy import cast
     vector=DocumentChunker().generate_embeddings([query])[0]
-    distance=DocumentChunk.embedding.cosine_distance(vector)
+    try:
+        dialect=db.get_bind().dialect.name
+    except Exception:
+        dialect=''
+    if dialect=='postgresql':
+        # Match the halfvec(3072) HNSW expression index created in init_db().
+        from pgvector.sqlalchemy import HALFVEC
+        distance=cast(DocumentChunk.embedding,HALFVEC(3072)).cosine_distance(vector)
+    else:
+        distance=DocumentChunk.embedding.cosine_distance(vector)
     rows=tenant_filter(db.query(DocumentChunk,distance.label('distance')).join(Document),tenant_id).order_by(distance).limit(limit).all()
     return [dict(title=c.document.title,document_id=c.document_id,content=c.content,chunk_index=c.chunk_index,source_type='vector',score=round(1-d,4)) for c,d in rows if d<0.65]
 
@@ -275,7 +285,7 @@ def expand_evidence(query, tenant_id, ranked, graph_facts, max_documents=12, max
     all_requested = requested | requested_names | requested_uppers
 
     acronyms = {word for word in UPPER_TERM_REGEX.findall(query) if word not in GENERIC_UPPER_STOP}
-    catalog_terms = set(tokens(' '.join(d.title + ' ' + d.content for d in docs)))
+    catalog_terms = {t for d in docs for t in tokens(d.title + ' ' + d.content)}
     missing_acronyms = {word for word in acronyms if word.lower() not in catalog_terms}
     if len(missing_acronyms) >= 2 and missing_acronyms == acronyms:
         return []

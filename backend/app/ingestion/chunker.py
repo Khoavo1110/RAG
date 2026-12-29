@@ -4,7 +4,41 @@ class DocumentChunker:
     def __init__(self, chunk_size=900, chunk_overlap=100):
         self.chunk_size, self.chunk_overlap = chunk_size, chunk_overlap
     def split_text(self, text):
-        return [text[i:i+self.chunk_size] for i in range(0, len(text), self.chunk_size-self.chunk_overlap) if text[i:i+self.chunk_size].strip()]
+        if not text:
+            return []
+        size = self.chunk_size
+        overlap = max(0, min(self.chunk_overlap, size - 1))
+        total = len(text)
+        chunks = []
+        start = 0
+        min_break = max(1, size // 2)
+        while start < total:
+            end = min(total, start + size)
+            if end < total:
+                window = text[start:end]
+                cut = -1
+                # Prefer structural boundaries (heading/paragraph -> line -> sentence -> word)
+                # while keeping every emitted chunk an exact verbatim substring of `text`.
+                for sep in ('\n#', '\n\n', '\n', '. ', '; ', ' '):
+                    pos = window.rfind(sep, min_break)
+                    if pos != -1:
+                        cut = pos + (len(sep) if sep in ('. ', '; ') else 0)
+                        break
+                if cut > 0:
+                    end = start + cut
+            piece = text[start:end]
+            if piece.strip():
+                chunks.append(piece)
+            if end >= total:
+                break
+            next_start = max(start + 1, end - overlap)
+            if next_start > 0 and next_start < end:
+                # Advance overlap start to a whitespace boundary if close so words stay intact.
+                ws = text.find(' ', next_start, end)
+                if ws != -1 and ws - next_start <= 40:
+                    next_start = ws + 1
+            start = next_start
+        return chunks
     def generate_embeddings(self, texts, batch_size=32):
         if not settings.GEMINI_API_KEY: raise RuntimeError('Embedding provider is not configured')
         if not texts: return []

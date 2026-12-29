@@ -103,6 +103,23 @@ def render_grounded_answer(raw, sources):
     return rendered
 
 
+def _strip_trailing_citations(text: str) -> str:
+    """Remove trailing inline [n] markers inside claim text so citations are not duplicated."""
+    cleaned = text.strip()
+    cleaned = re.sub(r'(?:\s*\[\d+\])+\s*([.?!;:,]?)$', r'\1', cleaned).strip()
+    return cleaned
+
+
+def _format_missing_item(item: str) -> str:
+    """Prefix bare missing_information fragments so the verifier never treats them as truncated text."""
+    text = item.strip()
+    lowered = text.lower()
+    prefixes = ('chưa có', 'không có', 'tài liệu không', 'không đủ', 'không xác định', 'chưa xác định', 'không tìm thấy', 'bộ hồ sơ không')
+    if lowered.startswith(prefixes):
+        return text
+    return f'Chưa có thông tin trong tài liệu: {text}'
+
+
 def _render_grounded_answer_detail(raw, sources):
     """Validate grounded JSON claims and return (rendered_text, error_reason)."""
     try:
@@ -121,13 +138,15 @@ def _render_grounded_answer_detail(raw, sources):
                 return None, f'Claim {idx} có quote không xuất hiện nguyên văn trong nguồn [{index}].'
             if not isinstance(text, str) or not text.strip():
                 text = quote.strip()
+            text = _strip_trailing_citations(text) or quote.strip()
             if not preserves_constraints(text, quote):
                 return None, f'Claim {idx} ("{text.strip()}") thay đổi động từ/ngưỡng/chủ thể so với quote gốc; hãy dùng đúng động từ và điều kiện trong quote.'
             lines.append(f"{text.strip()} [{index}]")
         missing = data.get('missing_information', [])
         if not isinstance(missing, list) or any(not isinstance(item, str) for item in missing):
             return None, 'missing_information phải là danh sách chuỗi.'
-        return '\n\n'.join(lines + missing), None
+        formatted_missing = [_format_missing_item(item) for item in missing if item.strip()]
+        return '\n\n'.join(lines + formatted_missing), None
     except (ValueError, AttributeError, TypeError):
         return None, 'Đầu ra không đúng định dạng JSON yêu cầu.'
 
@@ -315,9 +334,15 @@ class AgenticRAG:
         user_parts = [f'Câu hỏi cần trả lời: {search_query}']
         agent_context = ''
         if state.get('_agent_tasks'):
+            eid_to_source_num = {s.get('evidence_id'): i for i, s in enumerate(sources, 1) if s.get('evidence_id')}
+            coverage_with_ids = []
+            for cov in state['_agent_coverage']:
+                allowed_nums = [eid_to_source_num[eid] for eid in (cov.get('evidence_ids') or []) if eid in eid_to_source_num]
+                coverage_with_ids.append({**cov, 'allowed_source_ids': sorted(set(allowed_nums))})
             agent_context = (
-                'KẾ HOẠCH VÀ ĐỘ PHỦ (chỉ dùng để tham chiếu, không chép lại vào đầu ra):\n' +
-                json.dumps({'tasks': state['_agent_tasks'], 'coverage': state['_agent_coverage']}, ensure_ascii=False) +
+                'KẾ HOẠCH VÀ ĐỘ PHỦ (chỉ dùng để tham chiếu, không chép lại vào đầu ra; '
+                'mỗi task supported/partial phải có ít nhất một claim dùng source_id nằm trong allowed_source_ids tương ứng):\n' +
+                json.dumps({'tasks': state['_agent_tasks'], 'coverage': coverage_with_ids}, ensure_ascii=False) +
                 '\n\nÁNH XẠ [n] -> evidence_id:\n' +
                 json.dumps({i: s.get('evidence_id') for i, s in enumerate(sources, 1)})
             )

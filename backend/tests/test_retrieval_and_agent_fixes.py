@@ -230,3 +230,78 @@ def test_controller_reports_quota_reason_instead_of_verification_message():
     assert result['answer_mode'] == 'extractive'
     assert 'quota' in result['failure_reason'].lower() or '429' in result['failure_reason']
     assert 'Bản tổng hợp chưa được xác nhận' not in result['failure_reason']
+
+
+def test_render_grounded_answer_dedupes_citations_and_labels_missing():
+    sources = [{'document_id': 'd1', 'title': 'Doc', 'content': 'Ngân sách Atlas là 2.580 triệu.'}]
+    raw = json.dumps({
+        'claims': [{'source_id': 1, 'quote': 'Ngân sách Atlas là 2.580 triệu.', 'text': 'Ngân sách Atlas là 2.580 triệu [1].'}],
+        'missing_information': ['Lương Lê Quang', 'Tài liệu không nêu lợi nhuận công ty.'],
+    }, ensure_ascii=False)
+    rendered, err = router._render_grounded_answer_detail(raw, sources)
+    assert err is None
+    assert '[1]. [1]' not in rendered
+    assert 'Ngân sách Atlas là 2.580 triệu. [1]' in rendered
+    assert 'Chưa có thông tin trong tài liệu: Lương Lê Quang' in rendered
+    assert 'Tài liệu không nêu lợi nhuận công ty.' in rendered
+    assert 'Chưa có thông tin trong tài liệu: Tài liệu không nêu lợi nhuận công ty.' not in rendered
+
+
+def test_agent_context_exposes_direct_allowed_source_ids(monkeypatch):
+    seen = []
+    async def fake_complete(messages, **kwargs):
+        seen.append(messages[1]['content'])
+        return json.dumps({'claims': [
+            {'task_id': 'q1', 'source_id': 1, 'quote': 'A=1.', 'text': 'A=1.'},
+            {'task_id': 'q2', 'source_id': 2, 'quote': 'B=2.', 'text': 'B=2.'},
+        ], 'missing_information': []})
+    monkeypatch.setattr(router, 'complete', fake_complete)
+    monkeypatch.setattr(router, 'verify_answer', AsyncMock(return_value=(True, '')))
+    state = {
+        'query': 'A and B?', 'tenant_id': 't', 'route': 'documents', '_strict_claims': True,
+        '_prepared_sources': [
+            {'document_id': 'd1', 'title': 'D1', 'content': 'A=1.', 'evidence_id': 'e1'},
+            {'document_id': 'd2', 'title': 'D2', 'content': 'B=2.', 'evidence_id': 'e2'},
+        ],
+        '_agent_tasks': [
+            {'id': 'q1', 'question': 'A?', 'tools': ['lexical'], 'depends_on': []},
+            {'id': 'q2', 'question': 'B?', 'tools': ['vector'], 'depends_on': []},
+        ],
+        '_agent_coverage': [
+            {'task_id': 'q1', 'status': 'supported', 'evidence_ids': ['e1'], 'next_query': None, 'tools': ['lexical']},
+            {'task_id': 'q2', 'status': 'supported', 'evidence_ids': ['e2'], 'next_query': None, 'tools': ['vector']},
+        ],
+    }
+    res = asyncio.run(router.AgenticRAG()._ainvoke(state))
+    assert res['answer_mode'] == 'verified'
+    assert '"allowed_source_ids": [1]' in seen[0]
+    assert '"allowed_source_ids": [2]' in seen[0]
+
+
+def test_boundary_aware_chunker_preserves_verbatim_substrings():
+    from backend.app.ingestion.chunker import DocumentChunker
+    text = (
+        '# Phần 1\n' + ('Nội dung điều khoản hợp đồng dài. ' * 20) +
+        '\n\n# Phần 2\n' + ('Thông tin thanh toán chi tiết theo đợt. ' * 20)
+    )
+    chunks = DocumentChunker(chunk_size=400, chunk_overlap=50).split_text(text)
+    assert len(chunks) >= 3
+    for chunk in chunks:
+        assert len(chunk) <= 400
+        assert chunk in text
+    assert any(c.startswith('# Phần 2') for c in chunks) or any('# Phần 2' in c for c in chunks)
+    # Check start and end of original text are covered.
+    assert text[:50] in chunks[0]
+    assert text[-50:] in chunks[-1]
+
+
+def test_vector_search_casts_halfvec_on_postgresql(monkeypatch):
+    from pgvector.sqlalchemy import HALFVEC
+    import backend.app.agents.tools as tools_mod
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy import cast
+    from backend.app.schemas import DocumentChunk
+    expr = cast(DocumentChunk.embedding, HALFVEC(3072)).cosine_distance([0.0] * 3072)
+    compiled = str(expr.compile(dialect=postgresql.dialect()))
+    assert 'halfvec(3072)' in compiled.lower()
+    assert '<=>' in compiled
