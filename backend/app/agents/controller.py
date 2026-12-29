@@ -270,7 +270,17 @@ class AgentController:
             labels = [t.question for t in tasks if t.id in missing]
             result['final_answer'] = 'Chưa đủ bằng chứng để kết luận đầy đủ: '+'; '.join(labels)+'.\n\n'+result['final_answer']
         if result.get('answer_mode') == 'extractive' and result.get('failure_reason') is None:
-            result['failure_reason'] = 'Bản tổng hợp chưa được xác nhận; chỉ hiển thị bằng chứng gốc.'
+            stop_reasons = {
+                'provider_access_or_quota': 'Provider đang giới hạn tần suất hoặc quota (429/401/403); chỉ hiển thị bằng chứng gốc đã truy xuất.',
+                'provider_unavailable': 'Dịch vụ mô hình tạm thời chưa khả dụng (502/503/504); chỉ hiển thị bằng chứng gốc đã truy xuất.',
+                'timeout': 'Mô hình phản hồi quá thời gian chờ; chỉ hiển thị bằng chứng gốc đã truy xuất.',
+                'budget_exhausted': 'Đã hết ngân sách hoặc thời gian xử lý của yêu cầu; chỉ hiển thị bằng chứng gốc đã truy xuất.',
+                'assessment_invalid': 'Bộ đánh giá độ phủ bằng chứng trả định dạng chưa hợp lệ; chỉ hiển thị bằng chứng gốc đã truy xuất.',
+            }
+            result['failure_reason'] = stop_reasons.get(
+                reason,
+                'Bản tổng hợp chưa được xác nhận; chỉ hiển thị bằng chứng gốc.',
+            )
         event('stop','complete',stop_reason=reason)
         result['agent_run'] = {
             'version':1,'run_id':str(uuid4()),'plan':[t.model_dump() for t in tasks],

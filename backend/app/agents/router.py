@@ -313,29 +313,45 @@ class AgenticRAG:
             )
 
         user_parts = [f'Câu hỏi cần trả lời: {search_query}']
+        agent_context = ''
         if state.get('_agent_tasks'):
-            user_parts.append(
+            agent_context = (
                 'KẾ HOẠCH VÀ ĐỘ PHỦ (chỉ dùng để tham chiếu, không chép lại vào đầu ra):\n' +
-                json.dumps({'tasks': state['_agent_tasks'], 'coverage': state['_agent_coverage']}, ensure_ascii=False)
-            )
-            user_parts.append(
-                'ÁNH XẠ [n] -> evidence_id:\n' +
+                json.dumps({'tasks': state['_agent_tasks'], 'coverage': state['_agent_coverage']}, ensure_ascii=False) +
+                '\n\nÁNH XẠ [n] -> evidence_id:\n' +
                 json.dumps({i: s.get('evidence_id') for i, s in enumerate(sources, 1)})
             )
+            user_parts.append(agent_context)
         user_parts.append(f'NGUỒN:\n{context}')
         user_prompt = '\n\n'.join(user_parts)
+
+        def _validate_and_render(raw_text):
+            prep_error = None
+            prepared = raw_text
+            if state.get('_strict_claims'):
+                try:
+                    prepared = prepare_structured_answer(raw_text, state, sources)
+                except ValueError as exc:
+                    if str(exc) == 'task_claim_mapping':
+                        prep_error = (
+                            'Ánh xạ task_id/source_id không hợp lệ: mỗi task supported/partial có nguồn '
+                            'phải có ít nhất một claim dùng đúng task_id và source_id [n] thuộc evidence_ids của task đó.'
+                        )
+                    else:
+                        prep_error = 'Đầu ra không đúng định dạng JSON yêu cầu.'
+                except TypeError:
+                    prep_error = 'Đầu ra không đúng định dạng JSON yêu cầu.'
+            if prep_error is not None:
+                return prepared, None, prep_error
+            rendered, err = _render_grounded_answer_detail(prepared, sources)
+            return prepared, rendered, err
 
         steps.append('Tổng hợp câu trả lời với trích dẫn từng nhận định.')
         try:
             answer = await complete([{'role': 'system', 'content': instruction},
                                      {'role': 'user', 'content': user_prompt}], json_mode=True)
-            if state.get('_strict_claims'):
-                try:
-                    answer = prepare_structured_answer(answer,state,sources)
-                except (ValueError,TypeError):
-                    answer = '{"claims":[]}'
+            answer, rendered, render_error = _validate_and_render(answer)
             raw_answer = answer
-            rendered, render_error = _render_grounded_answer_detail(answer, sources)
             structured = rendered is not None
             answer = rendered or answer
         except Exception as exc:
@@ -346,6 +362,7 @@ class AgenticRAG:
                     'thought_process': steps, 'answer_mode': 'extractive', 'failure_reason': failure}
         draft = answer
         failure = None
+        last_feedback = None
         mode = 'extractive'
         for attempt in range(2):
             try:
@@ -369,21 +386,23 @@ class AgenticRAG:
                 break
             if not structured:
                 valid, feedback = False, render_error or 'Bản nháp không đạt hợp đồng quote. Giữ nguyên điều kiện số và cặp người/hành động trong đoạn gốc; mỗi người một claim.'
+            last_feedback = (feedback or '').strip()[:240] or last_feedback
             if valid is None:
                 steps.append(feedback + ' Chưa xác nhận được bản tổng hợp; chuyển sang trích nguyên văn bằng chứng.')
                 break
             if attempt == 0:
                 steps.append('Phát hiện lỗi hoặc trích dẫn không hợp lệ; hiệu chỉnh và kiểm chứng lại.')
+                repair_parts = [f'Câu hỏi: {search_query}']
+                if agent_context:
+                    repair_parts.append(agent_context)
+                repair_parts.append(f'Nguồn:\n{context}')
+                repair_parts.append(f'Bản nháp:\n{answer}')
+                repair_parts.append(f'Lỗi: {feedback}. Kiểm tra tất cả mã trích dẫn và ánh xạ task_id/source_id. Trả JSON theo cấu trúc yêu cầu.')
                 try:
                     answer = await complete([{'role':'system','content':instruction},
-                        {'role':'user','content':f'Câu hỏi: {search_query}\nNguồn:\n{context}\nBản nháp:\n{answer}\nLỗi: {feedback}. Kiểm tra tất cả mã trích dẫn. Trả JSON theo cấu trúc yêu cầu.'}], json_mode=True)
-                    if state.get('_strict_claims'):
-                        try:
-                            answer = prepare_structured_answer(answer,state,sources)
-                        except (ValueError,TypeError):
-                            answer = '{"claims":[]}'
+                        {'role':'user','content':'\n\n'.join(repair_parts)}], json_mode=True)
+                    answer, rendered, render_error = _validate_and_render(answer)
                     raw_answer = answer
-                    rendered, render_error = _render_grounded_answer_detail(answer, sources)
                     structured = rendered is not None
                     answer = rendered or answer
                 except Exception as exc:
@@ -395,6 +414,8 @@ class AgenticRAG:
 
         if mode != 'verified':
             answer = extractive_answer(sources, search_query)
+            if failure is None and last_feedback:
+                failure = f'Bản tổng hợp chưa đạt kiểm chứng: {last_feedback}'
 
         return {**state, 'sources': sources, 'draft_answer': draft, 'final_answer': answer,
                 'thought_process': steps, 'answer_mode': mode, 'failure_reason': failure if mode != 'verified' else None}

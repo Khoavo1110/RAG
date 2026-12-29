@@ -170,3 +170,63 @@ def test_access_key_guard_protects_api_but_keeps_health_open(monkeypatch):
     monkeypatch.setattr(main_mod, 'get_db', lambda: None)
     resp = client.get('/api/models', headers={'X-Access-Key': 'super-secret-demo-key'})
     assert resp.status_code != 401
+
+
+def test_repair_prompt_keeps_agent_task_mapping_and_surfaces_mapping_error(monkeypatch):
+    seen_prompts = []
+    replies = [
+        # Attempt 0: missing task_id -> triggers task_claim_mapping
+        json.dumps({'claims': [{'source_id': 1, 'quote': 'Atlas go-live 21/10.', 'text': 'Atlas vận hành 21/10.'}], 'missing_information': []}, ensure_ascii=False),
+        # Attempt 1 (repair): correct task_id and source_id
+        json.dumps({'claims': [
+            {'task_id': 'q1', 'source_id': 1, 'quote': 'Atlas go-live 21/10.', 'text': 'Atlas vận hành 21/10.'},
+            {'task_id': 'q2', 'source_id': 2, 'quote': 'CR-07 replaced 15/10.', 'text': 'CR-07 thay thế mốc 15/10.'},
+        ], 'missing_information': []}, ensure_ascii=False),
+    ]
+    async def fake_complete(messages, **kwargs):
+        seen_prompts.append(messages[1]['content'])
+        return replies.pop(0)
+    monkeypatch.setattr(router, 'complete', fake_complete)
+    monkeypatch.setattr(router, 'verify_answer', AsyncMock(return_value=(True, '')))
+    state = {
+        'query': 'Atlas vận hành khi nào và vì sao?',
+        'tenant_id': 't',
+        'route': 'documents',
+        '_strict_claims': True,
+        '_prepared_sources': [
+            {'document_id': 'd1', 'title': 'CR-07', 'content': 'Atlas go-live 21/10.', 'evidence_id': 'e1'},
+            {'document_id': 'd2', 'title': 'STEER-09', 'content': 'CR-07 replaced 15/10.', 'evidence_id': 'e2'},
+        ],
+        '_agent_tasks': [
+            {'id': 'q1', 'question': 'Khi nào?', 'tools': ['lexical'], 'depends_on': []},
+            {'id': 'q2', 'question': 'Vì sao?', 'tools': ['vector'], 'depends_on': []},
+        ],
+        '_agent_coverage': [
+            {'task_id': 'q1', 'status': 'supported', 'evidence_ids': ['e1'], 'next_query': None, 'tools': ['lexical']},
+            {'task_id': 'q2', 'status': 'supported', 'evidence_ids': ['e2'], 'next_query': None, 'tools': ['vector']},
+        ],
+    }
+    res = asyncio.run(router.AgenticRAG()._ainvoke(state))
+    assert res['answer_mode'] == 'verified'
+    assert len(seen_prompts) == 2
+    assert 'KẾ HOẠCH VÀ ĐỘ PHỦ' in seen_prompts[1]
+    assert 'ÁNH XẠ [n] -> evidence_id' in seen_prompts[1]
+    assert 'task_id/source_id' in seen_prompts[1]
+
+
+def test_controller_reports_quota_reason_instead_of_verification_message():
+    class FakeQuotaError(Exception):
+        status_code = 429
+    async def quota_llm(messages, **kwargs):
+        raise FakeQuotaError('rate limited')
+    async def search(query, tools_list):
+        return {'sources': [{'document_id': 'p1', 'title': 'Policy', 'content': 'Evidence.'}], 'errors': []}
+    generate = AsyncMock()
+    result = asyncio.run(AgentController().run(
+        {'query': 'Question?', 'route': 'documents'},
+        search=search, generate=generate, llm=quota_llm
+    ))
+    assert result['agent_run']['stop_reason'] == 'provider_access_or_quota'
+    assert result['answer_mode'] == 'extractive'
+    assert 'quota' in result['failure_reason'].lower() or '429' in result['failure_reason']
+    assert 'Bản tổng hợp chưa được xác nhận' not in result['failure_reason']
