@@ -27,9 +27,15 @@ class GraphExtractor:
                 llm_client=llm,embedder=GeminiEmbedder(),max_coroutines=2)
         return self._graphiti
     async def initialize(self): await self.graphiti.build_indices_and_constraints()
-    async def add_episode(self,name,content,source_description='document',group_id=None):
+    async def add_episode(self,name,content,source_description='document',group_id=None,reference_time=None):
+        if reference_time is None:
+            ref_dt=datetime.now(timezone.utc)
+        elif hasattr(reference_time,'hour'):
+            ref_dt=reference_time if reference_time.tzinfo else reference_time.replace(tzinfo=timezone.utc)
+        else:
+            ref_dt=datetime(reference_time.year,reference_time.month,reference_time.day,tzinfo=timezone.utc)
         result=await self.graphiti.add_episode(name=name,episode_body=content,source_description=source_description,
-            reference_time=datetime.now(timezone.utc),group_id=group_id)
+            reference_time=ref_dt,group_id=group_id)
         return result.episode.uuid
     async def remove_episode(self,uuid): await self.graphiti.remove_episode(uuid)
     async def close(self):

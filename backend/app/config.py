@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     NEO4J_USERNAME: str = 'neo4j'
     NEO4J_PASSWORD: str = ''
     REDIS_URL: str = 'redis://localhost:6379/0'
-    LLM_PROVIDER: str = 'ollama'
+    LLM_PROVIDER: str = 'gemini'
     OLLAMA_BASE_URL: str = 'http://localhost:11434/v1'
     OLLAMA_MODEL: str = 'qwen2.5:3b'
     OLLAMA_NUM_CTX: int = 16384
@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     GITHUB_MODELS_MODEL: str = 'gpt-4o-mini'
     LLM_MODEL: str = 'gemini-2.5-flash'
     EMBEDDING_MODEL: str = 'gemini-embedding-2'
+    CORS_ORIGINS: str = 'http://localhost:5173,http://127.0.0.1:5173'
+    APP_ACCESS_KEY: str = ''
     model_config = SettingsConfigDict(env_file=BASE_DIR / '.env', extra='ignore')
 
     @property

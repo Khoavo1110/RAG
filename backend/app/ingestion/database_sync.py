@@ -11,8 +11,34 @@ logger=logging.getLogger(__name__)
 engine=create_engine(settings.postgres_url,pool_pre_ping=True,connect_args={'connect_timeout':5})
 SessionLocal=sessionmaker(bind=engine,expire_on_commit=False)
 def init_db():
-    with engine.begin() as conn: conn.execute(text('CREATE EXTENSION IF NOT EXISTS vector'))
+    with engine.begin() as conn:
+        conn.execute(text('CREATE EXTENSION IF NOT EXISTS vector'))
     Base.metadata.create_all(engine)
+    # pgvector HNSW supports up to 2000 dims for `vector`, and up to 4000 dims for `halfvec`.
+    # Use a best-effort expression index so 3072-dim embeddings stay fast as the corpus grows.
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                'CREATE INDEX IF NOT EXISTS idx_document_chunks_embedding_halfvec_hnsw '
+                'ON document_chunks USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops)'
+            ))
+    except Exception:
+        logger.warning('Could not ensure halfvec HNSW index on document_chunks')
+
+def recover_stuck_documents():
+    """Clear documents left in 'processing' after an abrupt process shutdown."""
+    try:
+        with SessionLocal() as db:
+            docs = db.query(Document).filter(Document.metadata_json['status'].astext == 'processing').all()
+            for doc in docs:
+                meta = doc.metadata_json or {}
+                doc.metadata_json = {**meta, 'status': 'ready' if meta.get('vector_status') == 'ready' else 'text_only',
+                                     'recovery_note': 'interrupted_indexing'}
+            if docs:
+                db.commit()
+                logger.info('Recovered %d interrupted indexing document(s)', len(docs))
+    except Exception:
+        logger.warning('Document recovery check skipped')
 def get_db():
     with SessionLocal() as db: yield db
 
@@ -28,7 +54,7 @@ async def index_document(doc_id):
     vector_status,graph_status='failed','failed'
     episode=None
     try:
-        chunks=await asyncio.wait_for(asyncio.to_thread(DocumentChunker().chunk_and_embed,content),timeout=45)
+        chunks=await asyncio.wait_for(asyncio.to_thread(DocumentChunker().chunk_and_embed,content,title),timeout=120)
         with SessionLocal() as db:
             if not db.get(Document,doc_id): return
             db.query(DocumentChunk).filter_by(document_id=doc_id).delete()
@@ -38,7 +64,9 @@ async def index_document(doc_id):
     except Exception:
         logger.warning('Vector indexing unavailable for document %s',doc_id)
     try:
-        episode=await asyncio.wait_for(graph_extractor.add_episode(title,content,group_id=tenant or 'global'),timeout=90)
+        from backend.app.agents.tools import extract_document_date
+        ref_date=extract_document_date(title,content)
+        episode=await asyncio.wait_for(graph_extractor.add_episode(title,content,group_id=tenant or 'global',reference_time=ref_date),timeout=90)
         graph_status='ready'
     except Exception:
         logger.warning('Graph indexing unavailable for document %s',doc_id)

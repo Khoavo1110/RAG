@@ -9,3 +9,13 @@
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
 .model-controls{display:flex;align-items:center;gap:10px;margin-bottom:10px;min-width:0}.execution-toggle{display:flex;border:1px solid var(--line);border-radius:9px;padding:3px;flex-shrink:0;background:var(--panel)}.execution-toggle button{border:0;background:transparent;border-radius:6px;padding:6px 14px;font-size:11px;color:var(--muted)}.execution-toggle button.selected{background:var(--soft);color:var(--green);font-weight:600}.model-picker{display:flex;align-items:center;gap:5px;min-width:0;flex:1;max-width:420px;color:var(--muted)}.model-picker select{appearance:none;min-width:0;width:100%;border:0;background:transparent;color:var(--text);font-size:11px;padding:8px 4px;text-overflow:ellipsis}.model-picker optgroup,.model-picker option{background:var(--panel);color:var(--text)}.composer-footer button{text-align:right;max-width:48%;overflow-wrap:anywhere;line-height:1.7}.composer-footer>span{min-width:0}@media(max-width:760px){.model-controls{gap:7px;margin-bottom:8px}.model-picker select{font-size:10px}.execution-toggle button{padding:6px 11px;font-size:10px}.composer-footer button{max-width:45%}.composer-footer>span{max-width:52%}}
+/* Public agent operations; no model reasoning is displayed. */
+.answer-status { display: inline-flex; margin: .6rem 0; padding: .25rem .55rem; border-radius: 6px; font-size: .75rem; background: color-mix(in srgb, currentColor 7%, transparent); opacity: .85; }
+.agent-run { width: 100%; margin: .65rem 0 1rem; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; font-size: .83rem; }
+.agent-run > summary { padding: .8rem 1rem; cursor: pointer; font-weight: 600; }
+.agent-run-body { padding: 0 1rem 1rem; line-height: 1.6; }
+.agent-plan { padding-left: 1.2rem; }
+.agent-plan li { margin: .65rem 0; }
+.agent-plan strong, .agent-plan span, .agent-plan small { display: block; }
+.agent-plan span, .agent-run-metrics { opacity: .7; font-size: .78rem; }
+.agent-run-body > details > summary { cursor: pointer; }

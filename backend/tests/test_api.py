@@ -92,3 +92,37 @@ def test_failed_critic_is_explicit(monkeypatch):
 def test_vietnamese_normalization():
     assert 'do' in tokens('đồ thị')
     assert 'postgresql' in tokens('PostgreSQL')
+
+
+def test_agent_run_is_enabled_and_survives_conversation_reload(client,tenant,monkeypatch):
+    import backend.app.main as main
+    run={'version':1,'run_id':'fixture-run','coverage_status':'partial','missing_task_ids':['q2'],
+         'plan':[],'coverage':[],'events':[],'rounds':2,'model_calls':5,'stop_reason':'no_new_evidence',
+         'duration_ms':10,'outcome':'verified'}
+    mock=AsyncMock(return_value={'final_answer':'Supported part [1]','sources':[],
+        'thought_process':['Selected lexical search'],'answer_mode':'verified','failure_reason':None,'agent_run':run})
+    monkeypatch.setattr(main.agentic_rag_app,'ainvoke',mock)
+    response=client.post('/api/query',json={'query':'Two parts','tenant_id':tenant})
+    assert response.status_code==200
+    assert mock.call_args.args[0]['agentic'] is True
+    data=response.json()
+    assert data['agent_run']==run
+    restored=client.get('/api/conversations/'+data['conversation_id'],params={'tenant_id':tenant}).json()['messages'][-1]
+    assert restored['agent_run']['coverage_status']=='partial'
+    assert restored['answer_mode']=='verified'
+    assert restored['steps']==['Selected lexical search']
+    assert client.get('/api/conversations/'+data['conversation_id']).status_code==404
+
+
+def test_blank_workspace_ingestion_uses_global_scope(client):
+    response=client.post('/api/ingest',json={'title':'Blank workspace fixture','content':'Test only.',
+                                           'metadata':{'tenant_id':' '}})
+    assert response.status_code==201
+    doc=response.json()
+    try:
+        assert doc['metadata']['tenant_id'] is None
+        assert doc['id'] in {d['id'] for d in client.get('/api/documents').json()}
+    finally:
+        with SessionLocal() as db:
+            db.query(Document).filter_by(id=doc['id']).delete()
+            db.commit()

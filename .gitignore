@@ -33,6 +33,8 @@ build/
 data/
 .nori-rebuild/
 .understand-anything/
+artifacts/*-tmp*/
+artifacts/runtime-audit-tmp*/
 
 # OS Files
 .DS_Store

@@ -62,6 +62,11 @@ class QueryRequest(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=36)
     model_profile: str | None = Field(default=None, max_length=200)
     mode: str = Field(default='hybrid', pattern='^(hybrid|documents)$')
+    agentic: bool = True
+    @field_validator('tenant_id')
+    @classmethod
+    def normalize_tenant(cls, value):
+        return value.strip() or None if value is not None else None
     @field_validator('query')
     @classmethod
     def nonempty(cls, value):

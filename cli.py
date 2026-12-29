@@ -91,7 +91,7 @@ async def handle_ingest(file_path: str, title: str | None, tenant_id: str | None
         except Exception as e:
             console.print(f"\n[bold red]❌ Lỗi trong quá trình nạp tài liệu:[/bold red] {e}")
 
-async def run_query(query_text: str, tenant_id: str | None, close_graph: bool = True):
+async def run_query(query_text: str, tenant_id: str | None, close_graph: bool = True, route: str = "hybrid", agentic: bool = True):
     init_db()
     if close_graph:
         await graph_extractor.initialize()
@@ -99,7 +99,8 @@ async def run_query(query_text: str, tenant_id: str | None, close_graph: bool = 
     initial_state = {
         "query": query_text,
         "tenant_id": tenant_id,
-        "route": "hybrid",
+        "route": route,
+        "agentic": agentic,
         "retrieved_contexts": [],
         "draft_answer": "",
         "critic_feedback": None,
@@ -126,29 +127,46 @@ async def run_query(query_text: str, tenant_id: str | None, close_graph: bool = 
         for idx, thought in enumerate(result.get("thought_process", [])):
             console.print(f"  [bold]{idx + 1}.[/bold] {thought}")
         
-        # Print Final Answer
+        # Print Status / Agent Metadata
         answer = result.get("final_answer") or result.get("draft_answer") or "Không có câu trả lời."
-        console.print("\n[bold green]💬 CÂU TRẢ LỜI:[/bold green]")
+        answer_mode = result.get("answer_mode") or "unknown"
+        agent_run = result.get("agent_run") or {}
+        failure_reason = result.get("failure_reason")
+        meta_parts = [f"Trạng thái: {answer_mode}"]
+        if agent_run:
+            meta_parts.append(f"Coverage: {agent_run.get('coverage_status', 'unknown')}")
+            meta_parts.append(f"Lượt tìm: {agent_run.get('rounds', 0)}")
+            meta_parts.append(f"LLM calls: {agent_run.get('model_calls', 0)}")
+            meta_parts.append(f"Dừng: {agent_run.get('stop_reason', 'unknown')}")
+        console.print("\n[bold green]💬 CÂU TRẢ LỜI[/bold green] [dim](" + " | ".join(meta_parts) + ")[/dim]:")
         console.print(Panel(Markdown(answer), border_style="cyan"))
+        if failure_reason:
+            console.print(f"[yellow]⚠ Ghi chú:[/yellow] {failure_reason}")
 
         # Print Sources
         sources = result.get("sources", [])
         if sources:
             console.print("\n[bold yellow]📖 NGUỒN THAM CHIẾU:[/bold yellow]")
             table = Table(show_header=True, header_style="bold yellow")
+            table.add_column("#", style="dim", width=3)
             table.add_column("Loại", style="dim", width=12)
-            table.add_column("Nội dung trích xuất", width=60)
+            table.add_column("Tài liệu", width=26)
+            table.add_column("Nội dung trích xuất", width=52)
             
-            for src in sources:
-                source_type = src.get("source_type", "unknown")
-                if source_type == "vector":
-                    content = src.get("content", "")
-                    if len(content) > 120:
-                        content = content[:117] + "..."
-                    table.add_row("Vector DB", content)
-                elif source_type == "graph":
-                    content = src.get("context_string", "")
-                    table.add_row("Neo4j Graph", content)
+            type_labels = {
+                "vector": "Vector DB",
+                "text": "Lexical BM25",
+                "document": "Tài liệu gốc",
+                "graph": "Neo4j Graph",
+            }
+            for idx, src in enumerate(sources, 1):
+                source_type = src.get("source_type", "document")
+                title = src.get("title") or "-"
+                label = type_labels.get(source_type, source_type)
+                content = src.get("content") or src.get("context_string") or src.get("fact") or ""
+                if len(content) > 120:
+                    content = content[:117] + "..."
+                table.add_row(str(idx), label, title, content)
             
             console.print(table)
             
@@ -202,6 +220,8 @@ def main():
     parser_query = subparsers.add_parser("query", help="Gửi câu hỏi đơn lẻ đến Agentic RAG")
     parser_query.add_argument("--text", required=True, help="Nội dung câu hỏi")
     parser_query.add_argument("--tenant", help="Tenant ID để lọc dữ liệu")
+    parser_query.add_argument("--mode", choices=["hybrid", "documents"], default="hybrid", help="Chế độ truy xuất")
+    parser_query.add_argument("--no-agentic", action="store_true", help="Chạy chế độ truy xuất 1 lượt (tắt bộ điều phối agentic)")
 
     # Chat subcommand
     parser_chat = subparsers.add_parser("chat", help="Khởi động chế độ chat tương tác")
@@ -221,7 +241,7 @@ def main():
         if args.command == "ingest":
             loop.run_until_complete(handle_ingest(args.file, args.title, args.tenant))
         elif args.command == "query":
-            loop.run_until_complete(run_query(args.text, args.tenant))
+            loop.run_until_complete(run_query(args.text, args.tenant, route=args.mode, agentic=not args.no_agentic))
         elif args.command == "chat":
             loop.run_until_complete(handle_chat(args.tenant))
     finally:

@@ -149,6 +149,10 @@ async def refresh_model_catalog():
             public['available'] = (public['model'] in ids or public['model']+':latest' in ids) if ids is not None else None
             public['status'] = 'missing_credentials' if not public['configured'] else 'unverified' if ids is None else 'listed' if public['available'] else 'unlisted'
         cloud = [p for p in result['profiles'] if p['mode']=='api' and p['configured'] and p['available'] is not False]
-        result['api_default_id'] = next((p['id'] for p in cloud if p['provider']=='gemini'), cloud[0]['id'] if cloud else None)
+        configured_default = f'{settings.LLM_PROVIDER.lower()}::{settings.LLM_MODEL}'
+        result['api_default_id'] = (
+            configured_default if any(p['id']==configured_default for p in cloud)
+            else next((p['id'] for p in cloud if p['provider']=='gemini'), cloud[0]['id'] if cloud else None)
+        )
         _catalog_snapshot, _catalog_updated = result, time.monotonic()
         return result
